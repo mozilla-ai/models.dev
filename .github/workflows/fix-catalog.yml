@@ -1,0 +1,99 @@
+name: Fix catalog
+
+# Every six hours: if the last Catalog run on otari failed in its build job,
+# Claude reproduces the failure, fixes the overlay drift the way the README's
+# "drift check" section says, and opens one pull request to otari. It never
+# pushes to otari: a person reviews and merges, and the merge is what publishes.
+#
+# Modelled on mozilla-ai/octonous's resolve-pr-conflicts.yml. The steps are in
+# .github/prompts/fix-catalog.prompt.md.
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: read
+
+concurrency:
+  group: fix-catalog
+  cancel-in-progress: false
+
+jobs:
+  fix:
+    if: github.repository == 'mozilla-ai/models.dev'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Decide whether to run
+        id: gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          skip() { echo "skipped: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
+          # The last finished Catalog run on otari. Pull request runs carry
+          # their own branch, so the branch filter leaves them out.
+          last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow catalog.yml --branch otari \
+            --status completed --limit 1 --json databaseId,conclusion,url --jq '.[0]')"
+          [ -n "$last" ] || skip "no finished Catalog run on otari"
+          [ "$(jq -r .conclusion <<< "$last")" = "failure" ] || skip "the last Catalog run passed"
+          id="$(jq -r .databaseId <<< "$last")"
+          # A failed sync fails the run while build still passes: nothing to fix here.
+          failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+            --jq '[.jobs[] | select(.name == "build" and .conclusion == "failure")] | length')"
+          [ "$failed" -gt 0 ] || skip "the build job of run $id did not fail"
+          # The build stays red until a fix merges. One open pull request or
+          # issue is enough; without this, each run would open another.
+          prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head fix/catalog-drift --json number --jq length)"
+          [ "$prs" -eq 0 ] || skip "a fix/catalog-drift pull request is already open"
+          issues="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
+            --search 'in:title "Catalog build needs a person"' --json number --jq length)"
+          [ "$issues" -eq 0 ] || skip "a 'Catalog build needs a person' issue is already open"
+          echo "run=true" >> "$GITHUB_OUTPUT"
+          echo "url=$(jq -r .url <<< "$last")" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout the overlay
+        if: steps.gate.outputs.run == 'true'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: otari
+
+      - name: Fetch the mirror
+        if: steps.gate.outputs.run == 'true'
+        run: git fetch --quiet --depth=1 origin dev:refs/remotes/origin/dev
+
+      - name: Setup Bun
+        if: steps.gate.outputs.run == 'true'
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.4
+
+      - name: Run agent
+        if: steps.gate.outputs.run == 'true'
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # The job's own token: no extra secret, and no Claude GitHub App on
+          # this repo. GitHub does not start workflows for what this token
+          # does, so the pull request gets no Catalog check by itself; the
+          # prompt has Claude run the same checks first. Close and reopen the
+          # pull request to run the check.
+          github_token: ${{ github.token }}
+          # A `prompt` input puts the action in automation mode.
+          prompt: "Read .github/prompts/fix-catalog.prompt.md and follow every instruction in it. Complete every step in this one run: there is no later turn, so never delegate to a background agent or subagent and never wait for a notification."
+          # Shell for git, the two scripts, bun and gh. No web tools: the fix
+          # needs only this repo and the mirror, and the mirror's files are
+          # text other people wrote. Delegation tools are denied as in
+          # octonous: a one-shot run never receives a background agent's result.
+          claude_args: |
+            --allowed-tools Bash,Edit,Write,Read,Glob,Grep,TodoWrite
+            --disallowed-tools Agent,Task,ScheduleWakeup,WebFetch,WebSearch
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: "1"
+          FAILED_RUN_URL: ${{ steps.gate.outputs.url }}
