@@ -1,7 +1,7 @@
 name: Fix catalog
 
-# Every hour: if the last Catalog run on otari failed in its build job,
-# Claude reproduces the failure, checks whether an open pull request already
+# Each time a Catalog run on otari ends, after all its jobs: if its build job
+# failed, Claude reproduces the failure, checks whether an open pull request already
 # fixes it, fixes the rest of the overlay drift the way the README's "drift
 # check" section says, and opens one pull request to otari. It never
 # pushes to otari: a person reviews and merges, and the merge is what publishes.
@@ -10,8 +10,12 @@ name: Fix catalog
 # .github/prompts/fix-catalog.prompt.md.
 
 on:
-  schedule:
-    - cron: "23 * * * *"
+  # Reads this file from the default branch, otari. The branch filter leaves
+  # out Catalog runs on pull requests, which carry their own branch.
+  workflow_run:
+    workflows: [Catalog]
+    types: [completed]
+    branches: [otari]
   workflow_dispatch:
 
 permissions:
@@ -26,7 +30,11 @@ concurrency:
 
 jobs:
   fix:
-    if: github.repository == 'mozilla-ai/models.dev'
+    # A passed or cancelled Catalog run starts no runner.
+    if: >-
+      github.repository == 'mozilla-ai/models.dev' &&
+      (github.event_name == 'workflow_dispatch' ||
+       github.event.workflow_run.conclusion == 'failure')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -34,16 +42,27 @@ jobs:
         id: gate
         env:
           GH_TOKEN: ${{ github.token }}
+          # Empty for workflow_dispatch.
+          TRIGGER_RUN_ID: ${{ github.event.workflow_run.id }}
+          TRIGGER_RUN_URL: ${{ github.event.workflow_run.html_url }}
         run: |
           set -euo pipefail
           skip() { echo "skipped: $1" | tee -a "$GITHUB_STEP_SUMMARY"; echo "run=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          # The last finished Catalog run on otari. Pull request runs carry
-          # their own branch, so the branch filter leaves them out.
-          last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow catalog.yml --branch otari \
-            --status completed --limit 1 --json databaseId,conclusion,url --jq '.[0]')"
-          [ -n "$last" ] || skip "no finished Catalog run on otari"
-          [ "$(jq -r .conclusion <<< "$last")" = "failure" ] || skip "the last Catalog run passed"
-          id="$(jq -r .databaseId <<< "$last")"
+          if [ -n "$TRIGGER_RUN_ID" ]; then
+            # The Catalog run that started this one. The job's `if` already
+            # checked that it failed.
+            id="$TRIGGER_RUN_ID"
+            url="$TRIGGER_RUN_URL"
+          else
+            # Started by hand: the last finished Catalog run on otari. Pull
+            # request runs carry their own branch, so the filter leaves them out.
+            last="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow catalog.yml --branch otari \
+              --status completed --limit 1 --json databaseId,conclusion,url --jq '.[0]')"
+            [ -n "$last" ] || skip "no finished Catalog run on otari"
+            [ "$(jq -r .conclusion <<< "$last")" = "failure" ] || skip "the last Catalog run passed"
+            id="$(jq -r .databaseId <<< "$last")"
+            url="$(jq -r .url <<< "$last")"
+          fi
           # A failed sync fails the run while build still passes: nothing to fix here.
           failed="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
             --jq '[.jobs[] | select(.name == "build" and .conclusion == "failure")] | length')"
@@ -58,7 +77,7 @@ jobs:
             --search 'in:title "Catalog build needs a person"' --json number --jq length)"
           [ "$issues" -eq 0 ] || skip "a 'Catalog build needs a person' issue is already open"
           echo "run=true" >> "$GITHUB_OUTPUT"
-          echo "url=$(jq -r .url <<< "$last")" >> "$GITHUB_OUTPUT"
+          echo "url=$url" >> "$GITHUB_OUTPUT"
 
       - name: Checkout the overlay
         if: steps.gate.outputs.run == 'true'

@@ -1,7 +1,7 @@
 # Catalog build fixer
 
-You are an AI agent started on a timer because the last `Catalog` build failed on the
-`otari` branch. Read `README.md` first: its "How it is laid out" and "The drift
+You are an AI agent started because a `Catalog` build failed on the `otari`
+branch. Read `README.md` first: its "How it is laid out" and "The drift
 check" sections are the rules.
 
 ## Context
