@@ -1,8 +1,9 @@
 name: Fix catalog
 
-# Every six hours: if the last Catalog run on otari failed in its build job,
-# Claude reproduces the failure, fixes the overlay drift the way the README's
-# "drift check" section says, and opens one pull request to otari. It never
+# Every hour: if the last Catalog run on otari failed in its build job,
+# Claude reproduces the failure, checks whether an open pull request already
+# fixes it, fixes the rest of the overlay drift the way the README's "drift
+# check" section says, and opens one pull request to otari. It never
 # pushes to otari: a person reviews and merges, and the merge is what publishes.
 #
 # Modelled on mozilla-ai/octonous's resolve-pr-conflicts.yml. The steps are in
@@ -10,7 +11,7 @@ name: Fix catalog
 
 on:
   schedule:
-    - cron: "23 */6 * * *"
+    - cron: "23 * * * *"
   workflow_dispatch:
 
 permissions:
@@ -49,8 +50,10 @@ jobs:
           [ "$failed" -gt 0 ] || skip "the build job of run $id did not fail"
           # The build stays red until a fix merges. One open pull request or
           # issue is enough; without this, each run would open another.
-          prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --head fix/catalog-drift --json number --jq length)"
-          [ "$prs" -eq 0 ] || skip "a fix/catalog-drift pull request is already open"
+          # Each fix gets its own branch name, always with the fix/catalog- prefix.
+          prs="$(gh pr list --repo "$GITHUB_REPOSITORY" --state open --base otari --json headRefName \
+            --jq '[.[] | select(.headRefName | startswith("fix/catalog-"))] | length')"
+          [ "$prs" -eq 0 ] || skip "a fix/catalog-* pull request is already open"
           issues="$(gh issue list --repo "$GITHUB_REPOSITORY" --state open \
             --search 'in:title "Catalog build needs a person"' --json number --jq length)"
           [ "$issues" -eq 0 ] || skip "a 'Catalog build needs a person' issue is already open"
