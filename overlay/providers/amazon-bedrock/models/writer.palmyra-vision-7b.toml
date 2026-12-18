@@ -8,6 +8,7 @@
 #   ("Conversation roles must alternate user/assistant/user/assistant/...").
 # Image formats: Converse image blocks are png|jpeg|gif|webp
 #   (https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ImageBlock.html).
+# Mid-conversation (Converse): AWS documents system-role messages and tool changes for Claude only (https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-mid-conversation-system.html); live 2026-12-18 this profile rejects them ("This model doesn't support system messages").
 schema = 2
 v2_only = true
 base_model = "writer/palmyra-vision-7b"
