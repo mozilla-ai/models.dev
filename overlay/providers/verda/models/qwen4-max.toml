@@ -1,0 +1,38 @@
+# Source: Verda public catalog, https://api.verda.com/v1/inference/catalog?currency=usd (accessed 2026-12-31).
+# Catalog code qwen4-max, status available.
+# Context window: context_length 1048576. Maximum output: max_output_length 131072.
+# Modalities: input_modalities text, image; image formats from attachments.image.mime_types. Verda doesn't list video or PDF input.
+# Capabilities: supported_features lists tools, reasoning and structured_outputs.
+# Reasoning: optional; the catalog's reasoning block lists supported_efforts low, high, xhigh and default_effort high.
+# Off is reasoning_effort=none, so no separate toggle.
+# Reasoning wire format: https://docs.verda.com/inference/openai-compatibility/#reasoning
+# Verda bills discounted cached input but documents no explicit cache-control mechanism.
+# Base prices are the offer prices in effect now: input 0.75, cached input 0.0375, output 2.25 USD per million tokens
+# (pricing.input, cache_read, output; -50% off list until 2027-01-31T21:59Z, pricing.offer.*.valid_until).
+# List price: input 1.50, cached input 0.075, output 4.50 (pricing.offer.*.list_price).
+
+schema = 2
+base_model = "alibaba/qwen4-max"
+
+[modalities]
+input = ["text", "image/png", "image/jpeg", "image/webp", "image/gif"]
+output = ["text"]
+
+[capabilities]
+reasoning = { supported = true, default = { type = "effort", value = "high" }, effort = ["none", "low", "high", "xhigh"] }
+structured_output = true
+cache = { implicit = true }
+
+[limit]
+context = 1_048_576
+output = 131_072
+
+[api.chat-completions]
+compatibility = { reasoning_field = "reasoning_content" }
+
+[cost.text.input]
+price = 0.75
+cache = { read = 0.0375 }
+
+[cost.text.output]
+price = 2.25
